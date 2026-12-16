@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Chat dokumen · Veritas Review{% endblock %}
+{% block content %}
+<div class="eyebrow">LOCAL DOCUMENT CHAT</div>
+<h1>Tanya jawab dokumen</h1>
+<p class="lead">Cari jawaban dari dokumen yang tersimpan di MySQL lokal. Tidak ada API key atau koneksi internet.</p>
+
+<section class="panel chat-panel">
+  <form class="select-document" action="{{ url_for('chat_page') }}" method="get">
+    <label for="document_id">Cari di dokumen</label>
+    <select name="document_id" id="document_id" onchange="this.form.submit()">
+      <option value="">Semua dokumen</option>
+      {% for document in documents %}
+        <option value="{{ document.id }}" {% if selected_document_id == document.id %}selected{% endif %}>{{ document.filename }} · {{ document.document_type }} · {{ document.chunk_count }} potongan</option>
+      {% endfor %}
+    </select>
+  </form>
+  {% if not documents %}
+    <div class="empty-state"><span>▤</span><h2>Belum ada dokumen chatbot</h2><p>Analisis file dan centang “Simpan teks dokumen untuk chatbot” agar isi file dapat dicari.</p><a class="button primary" href="{{ url_for('analysis_page') }}">Analisis dokumen</a></div>
+  {% else %}
+    <div class="chat-messages">
+      {% for message in messages %}
+        <article class="message {{ message.role }}">
+          <div class="message-avatar">{% if message.role == "user" %}K{% else %}V{% endif %}</div>
+          <div class="message-body"><span class="message-label">{% if message.role == "user" %}Kamu{% else %}Veritas{% endif %}</span><p>{{ message.content }}</p>
+            {% if message.sources %}<small>Sumber:
+              {% for source in message.sources %}{{ source.filename }} (potongan {{ source.chunk_index }}){% if not loop.last %}, {% endif %}{% endfor %}
+            </small>{% endif %}
+          </div>
+        </article>
+      {% else %}
+        <div class="empty-chat"><span class="upload-icon">✦</span><h2>Apa yang ingin kamu ketahui?</h2><p>Contoh: “Isi file ini apa?”, “Ini file siapa?”, atau “Berapa persen AI file ini?”</p></div>
+      {% endfor %}
+    </div>
+    <form class="chat-form" action="{{ url_for('ask_chatbot') }}" method="post">
+      <input type="hidden" name="document_id" value="{{ selected_document_id }}">
+      <label class="sr-only" for="question">Pertanyaan</label>
+      <input id="question" name="question" maxlength="1000" placeholder="Tanyakan sesuatu dari dokumen..." required>
+      <button class="button primary" type="submit" aria-label="Kirim pertanyaan">Kirim ↑</button>
+    </form>
+  {% endif %}
+</section>
+
+<section class="panel history-panel">
+  <div class="section-heading"><div><h2>Riwayat pertanyaan</h2><p>Dicatat lokal di chat_history.json.</p></div>
+    <a class="button secondary" href="{{ url_for('download_chat_history') }}">Unduh JSON</a>
+  </div>
+  {% for item in question_history %}
+    <div class="history-question"><span>{{ item.timestamp }}</span><strong>{{ item.question }}</strong><small>{{ item.document }}</small></div>
+  {% else %}<p class="muted">Belum ada pertanyaan yang dicatat.</p>{% endfor %}
+</section>
+
+{% if documents %}
+<section class="panel manage-panel">
+  <h2>Kelola dokumen chatbot</h2>
+  <p>Penghapusan teks tidak menghapus ringkasan analisis.</p>
+  <form id="delete-document-form" action="{{ url_for('remove_chat_document', document_id=documents[0].id) }}" method="post">
+    <select name="document_id" aria-label="Pilih dokumen" onchange="document.getElementById('delete-document-form').action='/documents/'+this.value+'/delete'">
+      {% for document in documents %}<option value="{{ document.id }}">{{ document.filename }}</option>{% endfor %}
+    </select>
+    <label class="check-row compact"><input type="checkbox" name="confirm_delete" required><span>Saya paham teks dokumen akan dihapus permanen.</span></label>
+    <button class="button danger" type="submit">Hapus teks dokumen</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

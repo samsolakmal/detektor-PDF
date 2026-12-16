@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Riwayat · Veritas Review{% endblock %}
+{% block content %}
+<div class="eyebrow">ANALYSIS HISTORY</div>
+<h1>Riwayat pemeriksaan</h1>
+<p class="lead">Ringkasan pemeriksaan tersimpan di database lokal. File dan teks tidak ikut disimpan kecuali kamu memilih chatbot.</p>
+<div class="metrics two">
+  <div class="metric"><span>Total pemeriksaan tersimpan</span><strong>{{ "{:,}".format(total) }}</strong></div>
+  <div class="metric"><span>Rata-rata skor</span><strong>{{ "%.1f"|format(average) ~ "%" if average is not none else "—" }}</strong></div>
+</div>
+<section class="panel table-panel">
+  <h2>Pemeriksaan terbaru</h2>
+  {% if history %}
+    <div class="table-wrap"><table><thead><tr><th>ID</th><th>Waktu</th><th>Format</th><th>Skor</th><th>Halaman</th><th>Kata</th></tr></thead><tbody>
+      {% for item in history %}<tr><td class="mono">{{ item.ID }}</td><td>{{ item.Waktu }}</td><td>{{ item.Format }}</td><td><span class="table-score">{{ item.Skor }}%</span></td><td>{{ item.Halaman }}</td><td>{{ item.Kata }}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% for item in history %}
+      <details class="record-details"><summary>Rincian pemeriksaan {{ item.ID }}</summary><pre>{{ item.Temuan|tojson(indent=2) }}</pre></details>
+    {% endfor %}
+  {% else %}<div class="empty-state"><h2>Belum ada riwayat</h2><p>Jalankan analisis pertama untuk mulai mengisi data.</p></div>{% endif %}
+</section>
+{% endblock %}

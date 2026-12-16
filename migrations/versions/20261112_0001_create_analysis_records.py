@@ -1,4 +1,4 @@
-"""Create persistent analysis history.
+"""Create persistent MySQL analysis history.
 
 Revision ID: 20261112_0001
 Revises:
@@ -16,7 +16,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Store only analysis summaries and findings, never the source document or extracted text.
+    # Keep analysis summaries separate from opt-in chatbot document storage.
     op.create_table(
         "analysis_records",
         sa.Column("id", sa.String(length=36), nullable=False),
@@ -28,7 +28,7 @@ def upgrade() -> None:
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
-            server_default=sa.func.now(),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id"),

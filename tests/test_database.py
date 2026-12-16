@@ -1,19 +1,32 @@
+import os
 import unittest
+from unittest.mock import patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 
 from database import (
     Base,
+    build_engine,
+    get_engine,
     get_database_overview,
     list_database_records,
+    list_knowledge_documents,
     list_recent_analyses,
+    search_knowledge_chunks,
     save_analysis,
+    delete_knowledge_document,
+    split_document_text,
 )
 
 
 class AnalysisDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
+        event.listen(
+            self.engine,
+            "connect",
+            lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"),
+        )
         Base.metadata.create_all(self.engine)
 
     def tearDown(self):
@@ -54,15 +67,84 @@ class AnalysisDatabaseTests(unittest.TestCase):
         self.assertEqual(records[0]["Jenis file"], "DOCX")
         self.assertEqual(records[0]["Rincian indikator"]["list_match_count"], 1)
 
+    def test_opted_in_document_text_can_be_searched_and_deleted(self):
+        findings = {"total_score": 0, "word_count": 8, "list_matches": []}
+        document_text = (
+            "Panduan basis data MySQL menyimpan informasi penting. "
+            "Gunakan MySQL untuk pencarian dokumen lokal."
+        )
+
+        record_id = save_analysis(
+            "pdf",
+            2,
+            findings,
+            filename="panduan.pdf",
+            document_text=document_text,
+            engine=self.engine,
+        )
+
+        documents = list_knowledge_documents(engine=self.engine)
+        self.assertEqual(len(documents), 1)
+        self.assertEqual(documents[0]["filename"], "panduan.pdf")
+        self.assertGreaterEqual(documents[0]["chunk_count"], 1)
+
+        matches = search_knowledge_chunks("MySQL", engine=self.engine)
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["filename"], "panduan.pdf")
+        self.assertIn("MySQL", matches[0]["content"])
+
+        self.assertTrue(delete_knowledge_document(record_id, engine=self.engine))
+        self.assertEqual(list_knowledge_documents(engine=self.engine), [])
+        self.assertEqual(search_knowledge_chunks("MySQL", engine=self.engine), [])
+        total, records = list_database_records(engine=self.engine)
+        self.assertEqual(total, 1)
+        self.assertEqual(records[0]["ID lengkap"], record_id)
+
+    def test_document_text_is_split_with_overlap(self):
+        text = "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh"
+
+        chunks = split_document_text(text, chunk_size=24, overlap=5)
+
+        self.assertGreater(len(chunks), 1)
+        self.assertLessEqual(max(map(len, chunks)), 24)
+        self.assertTrue(any(
+            set(chunks[index].split()) & set(chunks[index + 1].split())
+            for index in range(len(chunks) - 1)
+        ))
+
     def test_database_overview_identifies_test_database(self):
         overview = get_database_overview(engine=self.engine)
         self.assertEqual(overview["server"], "sqlite (mode pengujian)")
-        self.assertEqual(overview["pgvector"], "Tidak berlaku untuk SQLite")
 
     def test_empty_history(self):
         total, average, history = list_recent_analyses(engine=self.engine)
         self.assertEqual((total, average, history), (0, None, []))
 
+    def test_build_engine_accepts_mysql_url(self):
+        engine = build_engine(
+            "mysql+pymysql://review_app:secret@127.0.0.1:3306/review_db"
+        )
+        try:
+            self.assertEqual(engine.dialect.name, "mysql")
+        finally:
+            engine.dispose()
+
+    def test_get_engine_accepts_mysql_url_from_environment(self):
+        get_engine.cache_clear()
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": (
+                    "mysql+pymysql://review_app:secret@127.0.0.1:3306/review_db"
+                )
+            },
+        ):
+            engine = get_engine()
+            try:
+                self.assertEqual(engine.dialect.name, "mysql")
+            finally:
+                engine.dispose()
+                get_engine.cache_clear()
 
 if __name__ == "__main__":
     unittest.main()

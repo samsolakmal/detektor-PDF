@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Analisis dokumen · Veritas Review{% endblock %}
+{% block content %}
+<div class="eyebrow">DOCUMENT REVIEW WORKSPACE</div>
+<h1>Analisis jejak AI pada dokumen</h1>
+<p class="lead">Periksa pola tekstual pada dokumen PDF atau Word melalui satu alur kerja yang ringkas dan transparan.</p>
+
+<section class="panel upload-panel">
+  <div class="section-heading">
+    <div><h2>Pilih dokumen untuk diperiksa</h2><p>PDF atau Word (.docx) · Maksimal 30 MB</p></div>
+    <span class="file-icon">↑</span>
+  </div>
+  <form action="{{ url_for('analyze_upload') }}" method="post" enctype="multipart/form-data">
+    <label class="dropzone" for="document">
+      <span class="upload-icon">↑</span>
+      <strong>Seret file ke sini atau pilih dari perangkat</strong>
+      <small>PDF dan DOCX didukung · PDF hasil scan belum didukung</small>
+      <input id="document" name="document" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
+    </label>
+    <label class="check-row"><input type="checkbox" name="save_for_chatbot"><span><strong>Simpan teks dokumen untuk chatbot</strong><small>Teks dan nama file disimpan di MySQL lokal sampai dihapus.</small></span></label>
+    <button class="button primary full" type="submit">Analisis dokumen <span>→</span></button>
+  </form>
+  <p class="hint">Dokumen harus berisi setidaknya 50 karakter teks.</p>
+</section>
+
+{% if analysis %}
+  {% set result = analysis.findings %}
+  {% set score = result.total_score %}
+  {% if score >= 65 %}{% set status = status_text.high %}
+  {% elif score >= 35 %}{% set status = status_text.mixed %}
+  {% else %}{% set status = status_text.low %}{% endif %}
+  <section class="panel result-summary">
+    <span class="status-pill {% if score >= 65 %}high{% elif score >= 35 %}mixed{% else %}low{% endif %}">{{ status.label }}</span>
+    <h2>Ringkasan pemeriksaan</h2>
+    <p>{{ status.description }}</p>
+  </section>
+  <div class="metrics">
+    <div class="metric"><span>Skor indikasi</span><strong>{{ score }}%</strong></div>
+    <div class="metric"><span>Jumlah halaman</span><strong>{{ "{:,}".format(analysis.page_count) if analysis.page_count is not none else "—" }}</strong></div>
+    <div class="metric"><span>Jumlah kata</span><strong>{{ "{:,}".format(result.word_count) }}</strong></div>
+  </div>
+  <div class="score-track"><span style="width: {{ score }}%"></span></div>
+  <p class="fine-print">Skor merupakan hasil penjumlahan indikator dan bukan probabilitas terverifikasi bahwa dokumen ditulis oleh AI. Pemeriksaan {{ analysis.record_id[:8] }} · {{ analysis.document_type|upper }}.</p>
+  {% if analysis.saved_for_chatbot %}<div class="notice success">Teks dokumen disimpan untuk pencarian chatbot lokal.</div>{% endif %}
+  <section class="panel findings">
+    <h2>Rincian pemeriksaan</h2>
+    <details><summary>Karakter khusus <span>{{ result.special_score }}/25</span></summary>
+      <p>Skor: {{ result.special_score }}/25 · {{ result.special_total }} kemunculan.</p>
+      {% for label, count in result.special_counts.items() %}<p>{{ label }}: <strong>{{ count }}</strong></p>{% endfor %}
+    </details>
+    <details><summary>Frasa transisi <span>{{ result.phrase_score }}/30</span></summary>
+      {% if result.phrase_counts %}{% for phrase, count in result.phrase_counts.items() %}<p>“{{ phrase }}”: <strong>{{ count }} kali</strong></p>{% endfor %}
+      {% else %}<p>Tidak ditemukan frasa dari daftar pemeriksaan.</p>{% endif %}
+    </details>
+    <details><summary>Pola panjang kalimat <span>{{ result.burstiness_score }}/30</span></summary>
+      <p>{{ result.sentence_count }} kalimat · Standar deviasi: {{ "%.2f"|format(result.sentence_stdev) if result.sentence_stdev is not none else "belum cukup kalimat" }}.</p>
+    </details>
+    <details><summary>Pola daftar berpoin <span>{{ result.list_score }}/15</span></summary>
+      {% for item in result.list_matches %}<p>{{ item }}</p>{% else %}<p>Tidak ditemukan pola daftar dengan judul dan titik dua.</p>{% endfor %}
+    </details>
+    <details><summary>Metadata dokumen</summary>
+      <p>Creator: {{ analysis.metadata.Creator }}</p><p>Producer: {{ analysis.metadata.Producer }}</p>
+    </details>
+  </section>
+{% else %}
+  <section class="getting-started">
+    <div class="section-heading"><div><h2>Mulai dalam tiga langkah</h2><p>Unggah dokumen untuk mendapatkan ringkasan pemeriksaan.</p></div></div>
+    <div class="steps">
+      <article><span>01</span><strong>Unggah dokumen</strong><p>Pilih satu PDF atau dokumen Word (.docx).</p></article>
+      <article><span>02</span><strong>Analisis otomatis</strong><p>Sistem memeriksa empat kelompok pola tekstual.</p></article>
+      <article><span>03</span><strong>Tinjau temuan</strong><p>Baca skor dan rincian setiap indikator.</p></article>
+    </div>
+    <div class="privacy-note">Skor adalah indikasi berbasis aturan, bukan probabilitas terkalibrasi atau bukti kepengarangan. Selalu tinjau dokumen dan konteksnya secara manual.</div>
+  </section>
+{% endif %}
+{% endblock %}

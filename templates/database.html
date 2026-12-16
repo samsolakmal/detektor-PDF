@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Database · Veritas Review{% endblock %}
+{% block content %}
+<div class="eyebrow">LOCAL DATABASE</div>
+<h1>Data tersimpan</h1>
+<p class="lead">Ringkasan pemeriksaan yang benar-benar tersimpan di database lokal.</p>
+{% if overview %}
+  <div class="metrics two">
+    <div class="metric"><span>Baris analysis_records</span><strong>{{ "{:,}".format(total) }}</strong></div>
+    <div class="metric"><span>Server database</span><strong class="metric-small">{{ overview.server }}</strong></div>
+  </div>
+  <section class="panel table-panel">
+    <h2>Record terbaru</h2>
+    <p class="muted">Database: <code>{{ overview.database }}</code> · Menampilkan maksimal 100 baris.</p>
+    {% if records %}
+      <div class="table-wrap"><table><thead><tr><th>ID</th><th>Waktu</th><th>Jenis</th><th>Skor</th><th>Halaman</th><th>Kata</th></tr></thead><tbody>
+        {% for record in records %}<tr><td class="mono">{{ record["ID lengkap"][:8] }}</td><td>{{ record["Waktu dibuat"] }}</td><td>{{ record["Jenis file"] }}</td><td>{{ record.Skor }}%</td><td>{{ record["Jumlah halaman"] or "—" }}</td><td>{{ record["Jumlah kata"] }}</td></tr>{% endfor %}
+      </tbody></table></div>
+      {% for record in records %}<details class="record-details"><summary>Rincian {{ record["ID lengkap"][:8] }}</summary><pre>{{ record["Rincian indikator"]|tojson(indent=2) }}</pre></details>{% endfor %}
+    {% else %}<div class="empty-state"><h2>Belum ada record</h2><p>Analisis dokumen untuk mengisi database.</p></div>{% endif %}
+  </section>
+{% endif %}
+{% endblock %}

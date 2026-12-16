@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Veritas Review{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="{{ url_for('analysis_page') }}">
+        <span class="brand-mark">V</span>
+        <span><strong>Veritas Review</strong><small>Document workspace</small></span>
+      </a>
+      <div class="nav-label">WORKSPACE</div>
+      <nav class="nav">
+        <a class="{% if request.endpoint == 'analysis_page' or request.endpoint == 'analyze_upload' %}active{% endif %}" href="{{ url_for('analysis_page') }}"><span>▤</span> Analisis dokumen</a>
+        <a class="{% if request.endpoint in ['chat_page', 'ask_chatbot'] %}active{% endif %}" href="{{ url_for('chat_page') }}"><span>◌</span> Chat dokumen</a>
+        <a class="{% if request.endpoint == 'history_page' %}active{% endif %}" href="{{ url_for('history_page') }}"><span>◷</span> Riwayat</a>
+        <a class="{% if request.endpoint == 'database_page' %}active{% endif %}" href="{{ url_for('database_page') }}"><span>▦</span> Database</a>
+      </nav>
+      <div class="sidebar-note">
+        <strong>Privat &amp; lokal</strong>
+        <p>Dokumen dicari di MySQL lokal. Tidak menggunakan API atau koneksi internet.</p>
+      </div>
+      <div class="sidebar-foot">Alat bantu peninjauan dokumen</div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><span>Ruang kerja analisis dokumen</span><span class="local-status"><i></i> Lokal</span></header>
+      <div class="page">
+        {% with notices = get_flashed_messages(with_categories=true) %}
+          {% if notices %}
+            <div class="notices">
+              {% for category, message in notices %}
+                <div class="notice {{ category }}">{{ message }}</div>
+              {% endfor %}
+            </div>
+          {% endif %}
+        {% endwith %}
+        {% block content %}{% endblock %}
+        <footer>Veritas Review · Alat bantu peninjauan, bukan pengganti evaluasi manusia.</footer>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
