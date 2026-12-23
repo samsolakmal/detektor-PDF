@@ -111,5 +111,3 @@ python -m unittest discover -s tests
 | `requirements.txt` | Dependensi Python. |
 | `.env.example` | Contoh konfigurasi koneksi lokal. |
 | `laporan_tugas.md` | Ringkasan teknis proyek. |
-
-tes 123
