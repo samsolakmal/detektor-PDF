@@ -1,4 +1,5 @@
 import re
+from collections.abc import Callable
 
 from sqlalchemy.engine import Engine
 
@@ -319,8 +320,12 @@ def answer_question(
     question: str,
     document_id: str | None = None,
     engine: Engine | None = None,
+    embedding_fn: Callable[[list[str]], list[list[float]]] | None = None,
+    answer_generator: Callable[
+        [str, list[dict[str, object]]], str
+    ] | None = None,
 ) -> tuple[str, list[dict[str, object]]]:
-    """Return matching document excerpts directly from the local database."""
+    """Answer metadata questions or use retrieved document chunks for a reply."""
     normalized_question = question.strip()
     if not normalized_question:
         raise ValueError("Pertanyaan tidak boleh kosong.")
@@ -339,16 +344,38 @@ def answer_question(
 
     question_terms = _terms(normalized_question)
     if not question_terms:
-        return NO_MATCH_ANSWER, []
+        if embedding_fn is None:
+            return NO_MATCH_ANSWER, []
+
+    query_embedding = None
+    if embedding_fn is not None:
+        query_embeddings = embedding_fn([normalized_question])
+        if len(query_embeddings) != 1:
+            raise ValueError("Embedding pertanyaan harus menghasilkan satu vektor.")
+        query_embedding = query_embeddings[0]
 
     chunks = search_knowledge_chunks(
         normalized_question,
         document_id=document_id,
         limit=5,
         engine=engine,
+        query_embedding=query_embedding,
     )
     if not chunks:
         return NO_MATCH_ANSWER, []
+
+    if answer_generator is not None:
+        answer = answer_generator(normalized_question, chunks)
+        if not answer.strip():
+            raise RuntimeError("Generator jawaban lokal menghasilkan teks kosong.")
+        sources = [
+            {
+                "filename": chunk["filename"],
+                "chunk_index": chunk["chunk_index"],
+            }
+            for chunk in chunks
+        ]
+        return answer, sources
 
     ranked_sentences = []
     for chunk_position, chunk in enumerate(chunks):
@@ -373,6 +400,24 @@ def answer_question(
                 )
 
     if not ranked_sentences:
+        for chunk in chunks:
+            if chunk.get("similarity") is None:
+                continue
+            sentences = re.split(
+                r"(?<=[.!?])\s+|\n+",
+                str(chunk["content"]).strip(),
+            )
+            sentence = next((item.strip() for item in sentences if item.strip()), None)
+            if sentence is not None:
+                return (
+                    "Menurut dokumen:\n" + _shorten_sentence(sentence),
+                    [
+                        {
+                            "filename": chunk["filename"],
+                            "chunk_index": chunk["chunk_index"],
+                        }
+                    ],
+                )
         return NO_MATCH_ANSWER, []
 
     ranked_sentences.sort()

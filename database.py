@@ -1,6 +1,8 @@
 import os
+from collections.abc import Callable
 from datetime import datetime
 from functools import lru_cache
+from math import fsum, sqrt
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -25,6 +27,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
 load_dotenv()
+
+MIN_VECTOR_SIMILARITY = 0.3
 
 
 class Base(DeclarativeBase):
@@ -91,6 +95,9 @@ class DocumentChunk(Base):
     )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        JSON(none_as_null=True), nullable=True
+    )
 
 
 def build_engine(database_url: str) -> Engine:
@@ -185,6 +192,7 @@ def save_analysis(
     filename: str | None = None,
     document_text: str | None = None,
     engine: Engine | None = None,
+    embedding_fn: Callable[[list[str]], list[list[float]]] | None = None,
 ) -> str:
     """Persist analysis metrics and optionally index document text for chat."""
     if (filename is None) != (document_text is None):
@@ -201,13 +209,27 @@ def save_analysis(
         word_count=findings["word_count"],
         findings=stored_findings,
     )
+    chunks: list[str] = []
+    embeddings: list[list[float] | None] = []
+    if filename is not None and document_text is not None:
+        chunks = split_document_text(document_text)
+        if not chunks:
+            raise ValueError("Teks dokumen kosong, tidak dapat disimpan untuk chatbot.")
+
+        if embedding_fn is None:
+            embeddings.extend([None] * len(chunks))
+        else:
+            generated_embeddings = embedding_fn(chunks)
+            if len(generated_embeddings) != len(chunks):
+                raise ValueError(
+                    "Jumlah embedding harus sama dengan jumlah potongan dokumen."
+                )
+            embeddings.extend(generated_embeddings)
+
     with sessionmaker(bind=db_engine)() as session:
         session.add(record)
         if filename is not None and document_text is not None:
             session.flush()
-            chunks = split_document_text(document_text)
-            if not chunks:
-                raise ValueError("Teks dokumen kosong, tidak dapat disimpan untuk chatbot.")
             session.add(
                 KnowledgeDocument(
                     id=record.id,
@@ -222,8 +244,11 @@ def save_analysis(
                     document_id=record.id,
                     chunk_index=index,
                     content=chunk,
+                    embedding=embedding,
                 )
-                for index, chunk in enumerate(chunks, start=1)
+                for index, (chunk, embedding) in enumerate(
+                    zip(chunks, embeddings), start=1
+                )
             )
         session.commit()
         return record.id
@@ -343,8 +368,9 @@ def search_knowledge_chunks(
     document_id: str | None = None,
     limit: int = 5,
     engine: Engine | None = None,
+    query_embedding: list[float] | None = None,
 ) -> list[dict[str, object]]:
-    """Retrieve the most relevant document chunks using MySQL full-text search."""
+    """Retrieve document chunks by vector similarity, with keyword fallback."""
     normalized_query = query.strip()
     if not normalized_query:
         return []
@@ -352,7 +378,109 @@ def search_knowledge_chunks(
         raise ValueError("limit harus lebih besar dari nol.")
 
     db_engine = engine or get_engine()
-    if db_engine.dialect.name == "mysql":
+    if query_embedding is not None:
+        if not query_embedding:
+            raise ValueError("Embedding pertanyaan tidak boleh kosong.")
+        if not all(isinstance(value, (int, float)) for value in query_embedding):
+            raise ValueError("Embedding pertanyaan harus berisi angka.")
+
+        query_norm = sqrt(fsum(value * value for value in query_embedding))
+        if query_norm == 0:
+            raise ValueError("Embedding pertanyaan tidak boleh berupa vektor nol.")
+
+        if db_engine.dialect.name not in {"mysql", "sqlite"}:
+            raise ValueError("Pencarian dokumen hanya mendukung MySQL dan SQLite.")
+
+        statement = (
+            select(
+                KnowledgeDocument.filename,
+                DocumentChunk.document_id,
+                DocumentChunk.chunk_index,
+                DocumentChunk.content,
+                DocumentChunk.embedding,
+            )
+            .join(
+                KnowledgeDocument,
+                KnowledgeDocument.id == DocumentChunk.document_id,
+            )
+            .where(DocumentChunk.embedding.is_not(None))
+        )
+        if document_id is not None:
+            statement = statement.where(DocumentChunk.document_id == document_id)
+
+        with sessionmaker(bind=db_engine)() as session:
+            rows = session.execute(statement).mappings().all()
+
+        ranked_chunks = []
+        for row in rows:
+            chunk_embedding = row["embedding"]
+            if chunk_embedding is None:
+                continue
+            if not isinstance(chunk_embedding, list) or not all(
+                isinstance(value, (int, float)) for value in chunk_embedding
+            ):
+                raise ValueError("Embedding dokumen tersimpan dalam format tidak valid.")
+            if len(chunk_embedding) != len(query_embedding):
+                raise ValueError(
+                    "Dimensi embedding pertanyaan dan dokumen tidak sama. "
+                    "Buat ulang embedding dokumen dengan model yang sama."
+                )
+
+            chunk_norm = sqrt(fsum(value * value for value in chunk_embedding))
+            if chunk_norm == 0:
+                continue
+            similarity = fsum(
+                query_value * chunk_value
+                for query_value, chunk_value in zip(query_embedding, chunk_embedding)
+            ) / (query_norm * chunk_norm)
+            if similarity >= MIN_VECTOR_SIMILARITY:
+                ranked_chunks.append(
+                    {
+                        "filename": row["filename"],
+                        "chunk_index": row["chunk_index"],
+                        "content": row["content"],
+                        "similarity": similarity,
+                    }
+                )
+
+        ranked_chunks.sort(key=lambda chunk: float(chunk["similarity"]), reverse=True)
+        results = ranked_chunks[:limit]
+        if len(results) < limit:
+            keyword_chunks = _search_keyword_knowledge_chunks(
+                normalized_query,
+                document_id=document_id,
+                limit=limit,
+                engine=db_engine,
+            )
+            seen = {
+                (chunk["filename"], chunk["chunk_index"], chunk["content"])
+                for chunk in results
+            }
+            for chunk in keyword_chunks:
+                key = (chunk["filename"], chunk["chunk_index"], chunk["content"])
+                if key not in seen:
+                    results.append(chunk)
+                    seen.add(key)
+                if len(results) == limit:
+                    break
+        return results
+
+    return _search_keyword_knowledge_chunks(
+        normalized_query,
+        document_id=document_id,
+        limit=limit,
+        engine=db_engine,
+    )
+
+
+def _search_keyword_knowledge_chunks(
+    normalized_query: str,
+    document_id: str | None,
+    limit: int,
+    engine: Engine,
+) -> list[dict[str, object]]:
+    """Keep lexical search available for chunks without stored embeddings."""
+    if engine.dialect.name == "mysql":
         statement = """
             SELECT d.filename, c.chunk_index, c.content
             FROM document_chunks AS c
@@ -367,7 +495,7 @@ def search_knowledge_chunks(
             ORDER BY MATCH(c.content) AGAINST (:query IN NATURAL LANGUAGE MODE) DESC
             LIMIT :limit
         """
-        with db_engine.connect() as connection:
+        with engine.connect() as connection:
             rows = connection.execute(text(statement), params).mappings().all()
         return [
             {
@@ -378,8 +506,8 @@ def search_knowledge_chunks(
             for row in rows
         ]
 
-    if db_engine.dialect.name == "sqlite":
-        with sessionmaker(bind=db_engine)() as session:
+    if engine.dialect.name == "sqlite":
+        with sessionmaker(bind=engine)() as session:
             statement = (
                 select(DocumentChunk, KnowledgeDocument.filename)
                 .join(KnowledgeDocument, KnowledgeDocument.id == DocumentChunk.document_id)
@@ -399,7 +527,7 @@ def search_knowledge_chunks(
             for chunk, filename in rows
         ]
 
-    raise ValueError("Pencarian dokumen hanya mendukung MySQL.")
+    raise ValueError("Pencarian dokumen hanya mendukung MySQL dan SQLite.")
 
 
 def delete_knowledge_document(

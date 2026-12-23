@@ -44,6 +44,61 @@ class ChatbotTests(unittest.TestCase):
             [{"filename": "catatan.docx", "chunk_index": 1}],
         )
 
+    def test_answer_question_returns_semantically_retrieved_excerpt(self):
+        document_id = save_analysis(
+            "docx",
+            None,
+            {"total_score": 0, "word_count": 12, "list_matches": []},
+            filename="tagihan.docx",
+            document_text=(
+                "Tagihan harus dibayar paling lambat tiga puluh hari setelah diterima."
+            ),
+            engine=self.engine,
+            embedding_fn=lambda chunks: [[1.0, 0.0] for _ in chunks],
+        )
+
+        answer, sources = answer_question(
+            "kapan batas akhir bayar?",
+            document_id=document_id,
+            engine=self.engine,
+            embedding_fn=lambda texts: [[1.0, 0.0] for _ in texts],
+        )
+
+        self.assertIn("paling lambat tiga puluh hari", answer)
+        self.assertEqual(
+            sources,
+            [{"filename": "tagihan.docx", "chunk_index": 1}],
+        )
+
+    def test_answer_question_uses_answer_generator_for_retrieved_context(self):
+        document_id = save_analysis(
+            "docx",
+            None,
+            {"total_score": 0, "word_count": 12, "list_matches": []},
+            filename="tagihan.docx",
+            document_text="Tagihan harus dibayar paling lambat tiga puluh hari setelah diterima.",
+            engine=self.engine,
+            embedding_fn=lambda chunks: [[1.0, 0.0] for _ in chunks],
+        )
+
+        answer, sources = answer_question(
+            "Kapan pembayaran harus dilakukan?",
+            document_id=document_id,
+            engine=self.engine,
+            embedding_fn=lambda texts: [[1.0, 0.0] for _ in texts],
+            answer_generator=lambda question, chunks: (
+                "Pembayaran harus dilakukan dalam 30 hari."
+                if question and "tiga puluh hari" in str(chunks[0]["content"])
+                else ""
+            ),
+        )
+
+        self.assertEqual(answer, "Pembayaran harus dilakukan dalam 30 hari.")
+        self.assertEqual(
+            sources,
+            [{"filename": "tagihan.docx", "chunk_index": 1}],
+        )
+
     def test_answer_question_reports_no_matching_database_chunks(self):
         answer, sources = answer_question("tidak ada", engine=self.engine)
 

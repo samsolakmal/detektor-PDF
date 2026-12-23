@@ -5,12 +5,17 @@
 Veritas Review adalah aplikasi lokal untuk memeriksa pola tekstual pada dokumen
 PDF atau Word `.docx`. Aplikasi mengekstrak teks dari dokumen, menghitung
 beberapa indikator berbasis aturan, menampilkan skor indikasi, menyimpan hasil
-analisis, dan menyediakan pencarian atau tanya-jawab sederhana terhadap teks
-dokumen yang dipilih.
+analisis, dan menyediakan pencarian semantik serta tanya-jawab berbasis kutipan
+terhadap teks dokumen yang dipilih.
 
-Pencarian informasi pada chatbot dilakukan secara lokal dengan database dan
-MySQL FULLTEXT. Aplikasi tidak menggunakan model AI generatif, API eksternal,
-atau koneksi internet untuk menjawab pertanyaan.
+Chatbot menggunakan model embedding multibahasa secara lokal, menyimpan vektor
+di MySQL, dan mengurutkan potongan dokumen berdasarkan cosine similarity.
+MySQL FULLTEXT tetap tersedia sebagai fallback untuk potongan lama yang belum
+memiliki embedding. Untuk pertanyaan isi dokumen, model Qwen 2.5 1.5B dijalankan
+langsung melalui Transformers lokal untuk menyusun jawaban dari hasil pencarian.
+Aplikasi tidak menggunakan Ollama maupun API AI/cloud. Kedua model diunduh satu
+kali saat internet tersedia; proses upload dan chat berikutnya dapat berjalan
+offline selama cache model dan MySQL lokal tersedia.
 
 > Skor merupakan indikasi berdasarkan pola tulisan yang ditentukan di
 > `detector.py`, bukan bukti bahwa dokumen dibuat oleh AI atau bukti
@@ -41,7 +46,11 @@ Tujuan pengembangan aplikasi ini adalah:
 | SQLAlchemy + PyMySQL | Model data dan koneksi Python ke MySQL. |
 | Alembic | Pembuatan serta pembaruan skema database. |
 | MySQL Laragon | Penyimpanan riwayat dan teks dokumen yang diizinkan. |
-| MySQL FULLTEXT | Pencarian potongan teks tanpa model atau API eksternal. |
+| `sentence-transformers` | Membuat embedding multibahasa 384 dimensi secara lokal. |
+| MySQL JSON + cosine similarity | Menyimpan embedding dan mengurutkan potongan berdasarkan kemiripan. |
+| MySQL FULLTEXT | Pencarian kata sebagai fallback untuk potongan tanpa embedding. |
+| `transformers` + Qwen 2.5 1.5B | Menghasilkan jawaban berdasarkan potongan dokumen yang ditemukan, berjalan lokal. |
+| `huggingface-hub` | Mengunduh model satu kali ke cache lokal sebelum penggunaan offline. |
 | `unittest` | Pengujian ekstraksi, skor, database, chatbot, dan aplikasi web. |
 
 ## 4. Arsitektur dan Struktur Kode
@@ -52,8 +61,11 @@ Tujuan pengembangan aplikasi ini adalah:
 | `templates/` | Template HTML untuk halaman aplikasi. |
 | `static/site.css` | Gaya antarmuka aplikasi web. |
 | `detector.py` | Ekstraksi PDF/DOCX dan perhitungan indikator skor. |
-| `database.py` | Model SQLAlchemy, koneksi MySQL, penyimpanan riwayat, dan pencarian teks. |
-| `chatbot.py` | Pencarian potongan dokumen dan penyusunan jawaban berbasis kutipan. |
+| `database.py` | Model SQLAlchemy, koneksi MySQL, penyimpanan dokumen, dan pencarian vektor/kata. |
+| `embeddings.py` | Memuat model embedding lokal dan mengubah teks menjadi vektor ternormalisasi. |
+| `chatbot.py` | Mengambil potongan relevan dan mempertahankan jawaban khusus berbasis metadata. |
+| `local_llm.py` | Menghasilkan jawaban bahasa Indonesia dengan Qwen lokal melalui Transformers. |
+| `download_models.py` | Mengunduh model embedding dan bahasa ke cache lokal sebelum offline. |
 | `chat_history.json` | Penyimpanan permanen riwayat pertanyaan chatbot. |
 | `migrations/` | Migrasi skema database dengan Alembic. |
 | `tests/` | Pengujian otomatis. |
@@ -106,8 +118,17 @@ Menyimpan metadata dokumen hanya ketika pengguna mencentang
 
 ### `document_chunks`
 
-Menyimpan potongan teks dari dokumen di `knowledge_documents`. Kolom `content`
-memiliki indeks FULLTEXT untuk pencarian kata.
+Menyimpan potongan teks dari dokumen di `knowledge_documents`, beserta:
+
+- `content`, dengan indeks FULLTEXT untuk pencarian kata.
+- `embedding`, berupa JSON berisi vektor 384 angka dan nullable agar mendukung
+  data lama.
+
+Pencarian vektor mengambil embedding dari MySQL lalu menghitung cosine
+similarity di aplikasi Python. Implementasi ini memakai MySQL sebagai
+penyimpanan, bukan indeks vector-native; pencarian memeriksa embedding yang
+tersimpan sehingga paling sesuai untuk koleksi dokumen lokal berukuran kecil.
+Potongan lama tanpa embedding tetap dapat ditemukan lewat pencarian kata.
 
 ### `chat_history.json`
 
@@ -124,21 +145,25 @@ sesi browser.
 5. Untuk DOCX, aplikasi membaca isi paragraf, tabel, header, dan footer.
 6. `analyze_text()` menghitung jumlah kata dan seluruh indikator skor.
 7. `save_analysis()` menyimpan ringkasan ke `analysis_records`.
-8. Jika penyimpanan chatbot disetujui, teks dipotong dan disimpan pada
-   `knowledge_documents` serta `document_chunks`.
+8. Jika penyimpanan chatbot disetujui, teks dipotong; model embedding lokal
+   mengubah setiap potongan menjadi vektor yang disimpan bersama teks di
+   `document_chunks`.
 9. Pada halaman Chat, pengguna dapat memilih seluruh dokumen atau satu dokumen.
-10. Pertanyaan dicari dengan MySQL FULLTEXT atau diproses oleh pola pertanyaan
-    khusus pada `chatbot.py`.
-11. Aplikasi menampilkan kutipan teks beserta nama sumber dokumen.
-12. Pertanyaan dicatat pada `chat_history.json`.
-13. Halaman Riwayat dan Database membaca data yang tersimpan secara permanen.
+10. Pertanyaan diubah menjadi embedding; aplikasi menghitung cosine similarity
+    untuk memilih potongan yang paling relevan. Potongan tanpa embedding
+    menggunakan pencarian kata sebagai fallback.
+11. Pertanyaan khusus, seperti permintaan skor atau jumlah kata, tetap dijawab
+    dari metadata yang tersimpan.
+12. Untuk pertanyaan isi dokumen, Qwen lokal menyusun jawaban dari potongan yang ditemukan; sumber dokumen ditampilkan bersama jawaban.
+13. Pertanyaan dicatat pada `chat_history.json`.
+14. Halaman Riwayat dan Database membaca data yang tersimpan secara permanen.
 
 ## 8. Antarmuka Aplikasi
 
 Aplikasi menyediakan empat fungsi utama:
 
 - **Analisis dokumen:** unggah dokumen, lihat skor, dan lihat rincian indikator.
-- **Chat dokumen:** pilih dokumen, ajukan pertanyaan, dan lihat kutipan sumber.
+- **Chat dokumen:** pilih dokumen, ajukan pertanyaan bebas berdasarkan isinya, dan lihat sumber.
 - **Riwayat:** melihat hasil analisis sebelumnya.
 - **Database:** melihat status koneksi dan ringkasan record pada MySQL.
 
@@ -153,16 +178,28 @@ Pengujian dijalankan menggunakan `unittest` dengan perintah:
 python -m unittest discover -s tests
 ```
 
-Tes mencakup ekstraksi PDF/DOCX, perhitungan indikator, operasi database,
-pencarian potongan dokumen, jawaban chatbot, dan respons halaman Flask.
+Tes mencakup ekstraksi PDF/DOCX, perhitungan indikator, penyimpanan embedding,
+peringkat pencarian vektor, fallback pencarian kata, jawaban chatbot, dan
+respons halaman Flask.
 
 ## 10. Keterbatasan
 
 - PDF hasil scan tanpa lapisan teks tidak dapat diekstrak karena OCR belum
   tersedia.
-- Pencarian menggunakan kecocokan kata FULLTEXT, bukan pencarian semantik.
-- Jawaban chatbot mengambil kutipan dan informasi langsung dari database;
-  aplikasi tidak menghasilkan jawaban generatif.
+- Vektor disimpan sebagai JSON dan dipindai serta dibandingkan di Python; belum
+  ada indeks vektor khusus, sehingga pencarian akan melambat saat koleksi
+  dokumen tumbuh besar.
+- Ambang cosine similarity awal adalah `0.3` dan perlu dievaluasi dengan
+  dokumen serta pertanyaan nyata.
+- Potongan dokumen lama yang belum mempunyai embedding hanya bisa ditemukan
+  lewat fallback pencarian kata sampai dokumen tersebut diindeks ulang.
+- Model embedding dan Qwen perlu diunduh satu kali dengan
+  `python download_models.py`; setelah cache tersedia, aplikasi tidak perlu
+  mengakses internet untuk embedding maupun pembuatan jawaban.
+- Jawaban generatif dapat keliru walaupun dibatasi pada potongan hasil pencarian;
+  pengguna harus memeriksa sumber yang ditampilkan.
+- Model Qwen 1.5B memakai ruang penyimpanan dan memori yang cukup besar serta
+  dapat menghasilkan jawaban lebih lambat pada CPU.
 - Aplikasi belum memiliki login, autentikasi, atau pemisahan data pengguna.
 - Penyimpanan sementara dan file riwayat bersifat lokal.
 - Dokumen sensitif sebaiknya tidak diunggah atau dipublikasikan ke internet.
@@ -176,8 +213,12 @@ pencarian potongan dokumen, jawaban chatbot, dan respons halaman Flask.
 
 ```powershell
 python -m pip install -r requirements.txt
+python download_models.py
 python -m alembic upgrade head
 python web_app.py
 ```
+
+Unduh model sekali saat terhubung ke internet sebelum menjalankan aplikasi.
+Sesudahnya, model dimuat hanya dari cache lokal.
 
 5. Buka `http://127.0.0.1:5000`.

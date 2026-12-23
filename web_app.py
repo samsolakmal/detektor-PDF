@@ -19,6 +19,9 @@ from database import (
     save_analysis,
 )
 from detector import analyze_text, extract_document
+from embeddings import embed_texts
+from local_llm import generate_answer
+from model_errors import LocalModelUnavailableError
 
 
 logger = logging.getLogger(__name__)
@@ -133,7 +136,12 @@ def analyze_upload():
             findings,
             filename=filename if save_for_chatbot else None,
             document_text=document if save_for_chatbot else None,
+            embedding_fn=embed_texts if save_for_chatbot else None,
         )
+    except LocalModelUnavailableError as error:
+        logger.exception("A required local model is unavailable")
+        flash(str(error), "error")
+        return redirect(url_for("analysis_page"))
     except ValueError as error:
         flash(f"Dokumen belum dapat dianalisis. {error}", "error")
         return redirect(url_for("analysis_page"))
@@ -191,7 +199,16 @@ def ask_chatbot():
         document_by_id = {document["id"]: document for document in documents}
         if document_id is not None and document_id not in document_by_id:
             raise ValueError("Dokumen pilihan tidak ditemukan. Muat ulang halaman.")
-        answer, sources = answer_question(question, document_id=document_id)
+        answer, sources = answer_question(
+            question,
+            document_id=document_id,
+            embedding_fn=embed_texts,
+            answer_generator=generate_answer,
+        )
+    except LocalModelUnavailableError as error:
+        logger.exception("A required local model is unavailable")
+        flash(str(error), "error")
+        return redirect(url_for("chat_page", document_id=document_id or ""))
     except ValueError as error:
         flash(str(error), "error")
         return redirect(url_for("chat_page", document_id=document_id or ""))

@@ -54,6 +54,10 @@ class HtmlAppTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 302)
+        self.assertIs(
+            _save.call_args.kwargs["embedding_fn"],
+            web_app.embed_texts,
+        )
         result_page = self.client.get(response.headers["Location"])
         self.assertEqual(result_page.status_code, 200)
         self.assertIn(b"50%", result_page.data)
@@ -84,6 +88,14 @@ class HtmlAppTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 302)
+        self.assertIs(
+            _answer.call_args.kwargs["embedding_fn"],
+            web_app.embed_texts,
+        )
+        self.assertIs(
+            _answer.call_args.kwargs["answer_generator"],
+            web_app.generate_answer,
+        )
         chat_page = self.client.get(response.headers["Location"])
         self.assertEqual(chat_page.status_code, 200)
         self.assertIn(b"Nama penyusun: Zaki.", chat_page.data)

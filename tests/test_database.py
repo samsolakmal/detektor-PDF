@@ -2,11 +2,13 @@ import os
 import unittest
 from unittest.mock import patch
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import sessionmaker
 
 from database import (
     Base,
     build_engine,
+    DocumentChunk,
     get_engine,
     get_database_overview,
     list_database_records,
@@ -99,6 +101,79 @@ class AnalysisDatabaseTests(unittest.TestCase):
         total, records = list_database_records(engine=self.engine)
         self.assertEqual(total, 1)
         self.assertEqual(records[0]["ID lengkap"], record_id)
+
+    def test_save_analysis_persists_embeddings_from_embedding_function(self):
+        findings = {"total_score": 0, "word_count": 8, "list_matches": []}
+        document_text = "Panduan pencarian vektor untuk dokumen lokal."
+
+        record_id = save_analysis(
+            "pdf",
+            1,
+            findings,
+            filename="panduan.pdf",
+            document_text=document_text,
+            engine=self.engine,
+            embedding_fn=lambda chunks: [[0.6, 0.8] for _ in chunks],
+        )
+
+        with sessionmaker(bind=self.engine)() as session:
+            chunks = session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == record_id)
+            ).all()
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0].embedding, [0.6, 0.8])
+
+    def test_vector_search_ranks_semantically_matching_chunk(self):
+        findings = {"total_score": 0, "word_count": 8, "list_matches": []}
+        save_analysis(
+            "pdf",
+            1,
+            findings,
+            filename="tagihan.pdf",
+            document_text="Tagihan harus lunas dalam tiga puluh hari setelah diterima.",
+            engine=self.engine,
+            embedding_fn=lambda chunks: [[1.0, 0.0] for _ in chunks],
+        )
+        save_analysis(
+            "pdf",
+            1,
+            findings,
+            filename="sepak-bola.pdf",
+            document_text="Pertandingan sepak bola dimulai hari Minggu.",
+            engine=self.engine,
+            embedding_fn=lambda chunks: [[0.0, 1.0] for _ in chunks],
+        )
+
+        matches = search_knowledge_chunks(
+            "batas akhir bayar",
+            engine=self.engine,
+            query_embedding=[1.0, 0.0],
+        )
+
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["filename"], "tagihan.pdf")
+        self.assertAlmostEqual(matches[0]["similarity"], 1.0)
+
+    def test_vector_search_falls_back_for_chunks_without_embeddings(self):
+        save_analysis(
+            "pdf",
+            1,
+            {"total_score": 0, "word_count": 8, "list_matches": []},
+            filename="panduan.pdf",
+            document_text="MySQL menyimpan dokumen lokal.",
+            engine=self.engine,
+        )
+
+        matches = search_knowledge_chunks(
+            "MySQL",
+            engine=self.engine,
+            query_embedding=[1.0, 0.0],
+        )
+
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["filename"], "panduan.pdf")
+        self.assertNotIn("similarity", matches[0])
 
     def test_document_text_is_split_with_overlap(self):
         text = "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh"
